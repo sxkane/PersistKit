@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Reflection;
 using PersistKit.Core;
 using PersistKit.Types;
 
@@ -8,6 +7,64 @@ namespace PersistKit.Serialization
 {
     public class DefaultSerializer
     {
+        public SavePayload SerializeEntry(object value, Type declaredType, bool enableReference = false)
+        {
+            var ctx = new SerializeContext(enableReference);
+            var objectNode = new ObjectNode();
+            IDataNode dataNode;
+
+            if (value == null)
+            {
+                dataNode = new ValueNode(null);
+            }
+            else
+            {
+                var runtimeType = value.GetType();
+                var handler = TypeRegistry.Get(runtimeType);
+
+                if (enableReference && handler is ReflectionHandler)
+                {
+                    var id = ctx.AddObject(value);
+                    dataNode = new RefNode(id);
+                }
+                else
+                {
+                    dataNode = handler.Write(value, ctx);
+                }
+
+                if (enableReference)
+                    BuildObjectTable(ctx, objectNode);
+            }
+
+            return new SavePayload
+            {
+                Data = dataNode,
+                ObjectTable = objectNode.Fields.Count > 0 ? objectNode : null
+            };
+        }
+
+        public T DeserializeEntry<T>(SaveEntry entry, bool enableReference = false)
+        {
+            if (entry == null || entry.Payload == null)
+                return default;
+
+            var value = DeserializeEntry(entry.Payload, typeof(T), enableReference);
+            return value == null ? default : (T)value;
+        }
+
+        public object DeserializeEntry(SavePayload payload, Type targetType, bool enableReference = false)
+        {
+            if (payload == null)
+                return null;
+
+            var ctx = new SerializeContext(enableReference);
+
+            InitializeReference(payload.ObjectTable, ctx);
+
+            var handler = TypeRegistry.Get(targetType);
+            return handler.Read(payload.Data, ctx);
+        }
+
         public IDataNode Serialize(object root, bool enableReference = false)
         {
             if (root is not Dictionary<string, object> dict)
@@ -68,7 +125,7 @@ namespace PersistKit.Serialization
             if (rootData == null)
                 return default;
 
-            InitializeReference(data, ctx);
+            InitializeReference(GetObjectTable(data), ctx);
             
             if (!rootData.Fields.TryGetValue(key, out var rootNode))
                 return default;
@@ -90,7 +147,7 @@ namespace PersistKit.Serialization
             if (rootData == null)
                 return null;
 
-            InitializeReference(data, ctx);
+            InitializeReference(GetObjectTable(data), ctx);
 
             var result = new Dictionary<string, object>();
 
@@ -105,17 +162,24 @@ namespace PersistKit.Serialization
             return result;
         }
 
-        private void InitializeReference(ObjectNode data, SerializeContext ctx)
+        private ObjectNode GetObjectTable(ObjectNode data)
+        {
+            if (data == null)
+                return null;
+
+            if (!data.Fields.TryGetValue("object", out var objNodeRaw))
+                return null;
+
+            return objNodeRaw as ObjectNode;
+        }
+
+        private void InitializeReference(ObjectNode objectData, SerializeContext ctx)
         {
             if (!ctx.EnableRef)
                 return;
-            
-            if (!data.Fields.TryGetValue("object", out var objNodeRaw))
-                return;
-            
-            if (objNodeRaw is not ObjectNode objectData)
-                return;
 
+            if (objectData == null)
+                return;
 
             // 注册所有 Node
             foreach (var kv in objectData.Fields)

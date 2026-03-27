@@ -2,6 +2,7 @@
 using System.Text;
 using Newtonsoft.Json.Serialization;
 using PersistKit.Formatter;
+using PersistKit.ReferenceStrategy;
 using PersistKit.Serialization;
 using PersistKit.Settings.Options;
 using PersistKit.Storage;
@@ -59,7 +60,7 @@ namespace PersistKit.Settings
             };
         }
 
-        public static IReferenceResolver GetReferenceResolver(ReferenceMode referenceMode)
+        public static IReferenceStrategy GetReferenceResolver(ReferenceMode referenceMode)
         {
             return referenceMode switch
             {
