@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using PersistKit.Formatter;
 using PersistKit.ReferenceStrategy;
 using PersistKit.Serialization;
@@ -22,6 +24,7 @@ namespace PersistKit.Core
 
         private static readonly Dictionary<string, PendingValue> SaveDict = new();
         private static readonly HashSet<string> DeletedKeys = new();
+        private static readonly SemaphoreSlim CommitLock = new(1, 1);
 
         private static Encoding _encoding;
         private static IStorage _storage;
@@ -69,6 +72,50 @@ namespace PersistKit.Core
             _initialized = true;
         }
 
+        public static async Task InitializeAsync(CancellationToken cancellationToken = default)
+        {
+            if (_initialized)
+                return;
+
+            await CommitLock.WaitAsync(cancellationToken);
+            try
+            {
+                if (_initialized)
+                    return;
+
+                var settings = PersistKitSettingsRuntime.Settings;
+
+                _encoding = EnumConverter.GetEncoding(settings.encodingType);
+                _storage = EnumConverter.GetStorage(settings.saveLocation);
+                _formatter = EnumConverter.GetFormatter(settings.serializeType);
+                _referenceMode = settings.referenceMode;
+                _referenceStrategy = EnumConverter.GetReferenceResolver(settings.referenceMode);
+
+                var basePath = EnumConverter.GetPath(settings.savePath, settings.directory);
+                _path = $"{basePath}/{settings.fileName}";
+
+                if (await _storage.ExistsAsync(_path, cancellationToken))
+                {
+                    var bytes = await _storage.ReadAsync(_path, cancellationToken);
+                    var json = _encoding.GetString(bytes);
+
+                    Data = (ObjectNode)_formatter.Deserialize(json);
+                    _document = SaveDocumentMapper.FromNode(Data, GetReferenceModeString());
+                }
+                else
+                {
+                    _document = SaveDocumentMapper.CreateEmpty(GetReferenceModeString());
+                    Data = SaveDocumentMapper.ToNode(_document);
+                }
+
+                _initialized = true;
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
+        }
+
         public static void Save<T>(string key, T value)
         {
             Save(key, value, null);
@@ -78,41 +125,73 @@ namespace PersistKit.Core
         {
             EnsureInit();
 
-            DeletedKeys.Remove(key);
-            SaveDict[key] = new PendingValue
+            CommitLock.Wait();
+            try
             {
-                Value = value,
-                DeclaredType = typeof(T),
-                ReferenceMode = ResolveReferenceMode(options)
-            };
-            _dirty = true;
+                DeletedKeys.Remove(key);
+                SaveDict[key] = new PendingValue
+                {
+                    Value = value,
+                    DeclaredType = typeof(T),
+                    ReferenceMode = ResolveReferenceMode(options)
+                };
+
+                UpdateDirtyFlag();
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
         }
 
         public static bool Delete(string key)
         {
             EnsureInit();
 
-            var existed = SaveDict.ContainsKey(key) ||
-                          IsLiveEntry(key, out _);
+            CommitLock.Wait();
+            try
+            {
+                var state = GetEntryStateCore(key);
 
-            SaveDict.Remove(key);
-            DeletedKeys.Add(key);
-            _dirty = true;
+                switch (state)
+                {
+                    case EntryState.PendingCreate:
+                        SaveDict.Remove(key);
+                        break;
 
-            return existed;
+                    case EntryState.PendingRestore:
+                        SaveDict.Remove(key);
+                        break;
+
+                    case EntryState.PendingUpdate:
+                    case EntryState.Persisted:
+                        SaveDict.Remove(key);
+                        DeletedKeys.Add(key);
+                        break;
+
+                    case EntryState.PendingDelete:
+                    case EntryState.Deleted:
+                    case EntryState.Missing:
+                        return false;
+                }
+
+                UpdateDirtyFlag();
+                return true;
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
         }
 
         public static bool Exists(string key)
         {
             EnsureInit();
 
-            if (DeletedKeys.Contains(key))
-                return false;
-
-            if (SaveDict.ContainsKey(key))
-                return true;
-
-            return IsLiveEntry(key, out _);
+            return GetEntryState(key) is EntryState.Persisted
+                or EntryState.PendingCreate
+                or EntryState.PendingUpdate
+                or EntryState.PendingRestore;
         }
 
         public static IReadOnlyCollection<string> GetKeys()
@@ -123,93 +202,282 @@ namespace PersistKit.Core
 
             if (_document != null)
             {
-                foreach (var kv in _document.Entries)
+                foreach (var key in _document.Entries.Keys)
                 {
-                    if (!kv.Value.Meta.Deleted)
-                        keys.Add(kv.Key);
+                    if (Exists(key))
+                        keys.Add(key);
                 }
             }
 
             foreach (var key in SaveDict.Keys)
-                keys.Add(key);
-
-            foreach (var key in DeletedKeys)
-                keys.Remove(key);
+            {
+                if (Exists(key))
+                    keys.Add(key);
+            }
 
             return keys.OrderBy(static key => key).ToArray();
+        }
+
+        public static EntryState GetEntryState(string key)
+        {
+            EnsureInit();
+
+            CommitLock.Wait();
+            try
+            {
+                return GetEntryStateCore(key);
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
         }
 
         public static bool TryLoad<T>(string key, out T value)
         {
             EnsureInit();
 
-            if (DeletedKeys.Contains(key))
+            CommitLock.Wait();
+            try
             {
-                value = default;
-                return false;
-            }
-
-            if (SaveDict.TryGetValue(key, out var pending))
-            {
-                if (pending.Value == null)
+                var state = GetEntryStateCore(key);
+                if (state is EntryState.Missing or EntryState.Deleted or EntryState.PendingDelete)
                 {
                     value = default;
                     return false;
                 }
 
-                value = (T)pending.Value;
+                if (SaveDict.TryGetValue(key, out var pending))
+                {
+                    if (pending.Value == null)
+                    {
+                        value = default;
+                        return false;
+                    }
+
+                    value = (T)pending.Value;
+                    return true;
+                }
+
+                if (!TryGetEntry(key, out var entry))
+                {
+                    value = default;
+                    return false;
+                }
+
+                var referenceStrategy = EnumConverter.GetReferenceResolver(entry.Meta.ReferenceMode);
+                value = _serializer.DeserializeEntry<T>(entry, referenceStrategy);
                 return true;
             }
-
-            if (!IsLiveEntry(key, out var entry))
+            finally
             {
-                value = default;
-                return false;
+                CommitLock.Release();
             }
+        }
 
-            var referenceStrategy = EnumConverter.GetReferenceResolver(entry.Meta.ReferenceMode);
-            value = _serializer.DeserializeEntry<T>(entry, referenceStrategy);
-            return true;
+        public static async Task<(bool success, T value)> TryLoadAsync<T>(string key, CancellationToken cancellationToken = default)
+        {
+            await EnsureInitAsync(cancellationToken);
+
+            await CommitLock.WaitAsync(cancellationToken);
+            try
+            {
+                var state = GetEntryStateCore(key);
+                if (state is EntryState.Missing or EntryState.Deleted or EntryState.PendingDelete)
+                    return (false, default);
+
+                if (SaveDict.TryGetValue(key, out var pending))
+                {
+                    if (pending.Value == null)
+                        return (false, default);
+
+                    return (true, (T)pending.Value);
+                }
+
+                if (!TryGetEntry(key, out var entry))
+                    return (false, default);
+
+                var referenceStrategy = EnumConverter.GetReferenceResolver(entry.Meta.ReferenceMode);
+                var value = _serializer.DeserializeEntry<T>(entry, referenceStrategy);
+                return (true, value);
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
         }
 
         public static T Load<T>(string key, T defaultValue = default)
         {
             EnsureInit();
 
-            if (!TryLoad<T>(key, out var value))
-                return defaultValue;
+            return !TryLoad<T>(key, out var value) ? defaultValue : value;
+        }
 
-            return value;
+        public static async Task<T> LoadAsync<T>(string key, T defaultValue = default, CancellationToken cancellationToken = default)
+        {
+            var result = await TryLoadAsync<T>(key, cancellationToken);
+            return result.success ? result.value : defaultValue;
         }
 
         public static void SaveAll()
         {
             EnsureInit();
 
+            CommitLock.Wait();
+            try
+            {
+                SaveAllCore();
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
+        }
+
+        public static async Task SaveAllAsync(CancellationToken cancellationToken = default)
+        {
+            EnsureInit();
+
+            await CommitLock.WaitAsync(cancellationToken);
+            try
+            {
+                if (!_dirty)
+                    return;
+
+                ApplyPendingChanges();
+                await PersistDocumentAsync(cancellationToken);
+                SaveDict.Clear();
+                DeletedKeys.Clear();
+                _dirty = false;
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
+        }
+
+        public static void Flush()
+        {
+            SaveAll();
+        }
+
+        public static int Compact()
+        {
+            EnsureInit();
+
+            CommitLock.Wait();
+            try
+            {
+                return CompactCore();
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
+        }
+
+        public static async Task<int> CompactAsync(CancellationToken cancellationToken = default)
+        {
+            await EnsureInitAsync(cancellationToken);
+
+            await CommitLock.WaitAsync(cancellationToken);
+            try
+            {
+                if (_document == null || _document.Entries.Count == 0)
+                    return 0;
+
+                var removedKeys = _document.Entries
+                    .Where(static kv => kv.Value.Meta.Deleted)
+                    .Select(static kv => kv.Key)
+                    .ToArray();
+
+                if (removedKeys.Length == 0)
+                    return 0;
+
+                foreach (var key in removedKeys)
+                {
+                    _document.Entries.Remove(key);
+                    SaveDict.Remove(key);
+                    DeletedKeys.Remove(key);
+                }
+
+                _document.Meta.UpdatedAtUtcTicks = DateTime.UtcNow.Ticks;
+                await PersistDocumentAsync(cancellationToken);
+
+                return removedKeys.Length;
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
+        }
+
+        private static void EnsureInit()
+        {
+            if (!_initialized)
+                Initialize();
+        }
+
+        private static async Task EnsureInitAsync(CancellationToken cancellationToken)
+        {
+            if (!_initialized)
+                await InitializeAsync(cancellationToken);
+        }
+
+        public static void Reset(bool reloadImmediately = false)
+        {
+            CommitLock.Wait();
+            try
+            {
+                _initialized = false;
+                _dirty = false;
+                _document = null;
+                _referenceStrategy = null;
+
+                Data = null;
+                _path = null;
+
+                SaveDict.Clear();
+                DeletedKeys.Clear();
+
+                if (reloadImmediately)
+                    Initialize();
+            }
+            finally
+            {
+                CommitLock.Release();
+            }
+        }
+
+        private static void SaveAllCore()
+        {
             if (!_dirty)
                 return;
 
+            ApplyPendingChanges();
+            PersistDocument();
+            SaveDict.Clear();
+            DeletedKeys.Clear();
+            _dirty = false;
+        }
+
+        private static void ApplyPendingChanges()
+        {
             foreach (var key in DeletedKeys)
             {
-                if (!_document.Entries.TryGetValue(key, out var entry))
-                {
-                    entry = new SaveEntry
-                    {
-                        Key = key
-                    };
-                }
+                if (!TryGetEntry(key, out var entry))
+                    continue;
 
                 entry.Meta.Revision += 1;
                 entry.Meta.Deleted = true;
-                entry.Meta.ReferenceMode = GetReferenceModeString();
+                entry.Meta.ReferenceMode = entry.Meta.ReferenceMode ?? GetReferenceModeString();
                 entry.Meta.UpdatedAtUtcTicks = DateTime.UtcNow.Ticks;
                 entry.Payload = new SavePayload
                 {
                     Data = new ValueNode(null),
                     ObjectTable = null
                 };
-
-                _document.Entries[key] = entry;
             }
 
             foreach (var kv in SaveDict)
@@ -238,45 +506,58 @@ namespace PersistKit.Core
 
             _document.Meta.DefaultReferenceMode = GetReferenceModeString();
             _document.Meta.UpdatedAtUtcTicks = DateTime.UtcNow.Ticks;
-
-            var rootNode = SaveDocumentMapper.ToNode(_document);
-            var json = _formatter.Serialize(rootNode);
-            var bytes = _encoding.GetBytes(json);
-
-            _storage.Write(_path, bytes);
-
-            Data = rootNode;
-            SaveDict.Clear();
-            DeletedKeys.Clear();
-            _dirty = false;
         }
 
-        public static void Flush()
+        private static int CompactCore()
         {
-            SaveAll();
+            if (_document == null || _document.Entries.Count == 0)
+                return 0;
+
+            var removedKeys = _document.Entries
+                .Where(static kv => kv.Value.Meta.Deleted)
+                .Select(static kv => kv.Key)
+                .ToArray();
+
+            if (removedKeys.Length == 0)
+                return 0;
+
+            foreach (var key in removedKeys)
+            {
+                _document.Entries.Remove(key);
+                SaveDict.Remove(key);
+                DeletedKeys.Remove(key);
+            }
+
+            _document.Meta.UpdatedAtUtcTicks = DateTime.UtcNow.Ticks;
+            PersistDocument();
+
+            return removedKeys.Length;
         }
 
-        private static void EnsureInit()
+        private static EntryState GetEntryStateCore(string key)
         {
-            if (!_initialized)
-                Initialize();
-        }
+            var hasPendingSave = SaveDict.ContainsKey(key);
+            var hasPendingDelete = DeletedKeys.Contains(key);
+            SaveEntry persistedEntry = null;
+            var hasPersisted = _document != null && _document.Entries.TryGetValue(key, out persistedEntry);
 
-        public static void Reset(bool reloadImmediately = false)
-        {
-            _initialized = false;
-            _dirty = false;
-            _document = null;
-            _referenceStrategy = null;
+            if (hasPendingSave)
+            {
+                if (!hasPersisted)
+                    return EntryState.PendingCreate;
 
-            Data = null;
-            _path = null;
+                return persistedEntry.Meta.Deleted
+                    ? EntryState.PendingRestore
+                    : EntryState.PendingUpdate;
+            }
 
-            SaveDict.Clear();
-            DeletedKeys.Clear();
+            if (hasPendingDelete)
+                return hasPersisted && !persistedEntry.Meta.Deleted ? EntryState.PendingDelete : EntryState.Missing;
 
-            if (reloadImmediately)
-                Initialize();
+            if (!hasPersisted)
+                return EntryState.Missing;
+
+            return persistedEntry.Meta.Deleted ? EntryState.Deleted : EntryState.Persisted;
         }
 
         private static string GetReferenceModeString()
@@ -300,18 +581,35 @@ namespace PersistKit.Core
             return GetReferenceModeString();
         }
 
-        private static bool IsLiveEntry(string key, out SaveEntry entry)
+        private static bool TryGetEntry(string key, out SaveEntry entry)
         {
             entry = null;
+            return _document != null && _document.Entries.TryGetValue(key, out entry);
+        }
 
-            if (_document == null || !_document.Entries.TryGetValue(key, out var candidate))
-                return false;
+        private static void UpdateDirtyFlag()
+        {
+            _dirty = SaveDict.Count > 0 || DeletedKeys.Count > 0;
+        }
 
-            if (candidate.Meta.Deleted)
-                return false;
+        private static void PersistDocument()
+        {
+            var rootNode = SaveDocumentMapper.ToNode(_document);
+            var json = _formatter.Serialize(rootNode);
+            var bytes = _encoding.GetBytes(json);
 
-            entry = candidate;
-            return true;
+            _storage.Write(_path, bytes);
+            Data = rootNode;
+        }
+
+        private static async Task PersistDocumentAsync(CancellationToken cancellationToken)
+        {
+            var rootNode = SaveDocumentMapper.ToNode(_document);
+            var json = _formatter.Serialize(rootNode);
+            var bytes = _encoding.GetBytes(json);
+
+            await _storage.WriteAsync(_path, bytes, cancellationToken);
+            Data = rootNode;
         }
     }
 }

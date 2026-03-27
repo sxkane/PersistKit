@@ -1,16 +1,20 @@
 using System;
+using System.Threading.Tasks;
 using PersistKit.Settings;
 using PersistKit.Settings.Options;
 using UnityEngine;
 
 public class TestScript : MonoBehaviour
 {
-    public void Start()
+    public async void Start()
     {
         RunOffModeScenario();
         RunForceModeScenario();
         RunAutoModeScenario();
         RunPerEntryOverrideScenario();
+        RunEntryLifecycleScenario();
+        RunCompactScenario();
+        await RunAsyncSaveScenario();
     }
 
     private static void RunOffModeScenario()
@@ -160,6 +164,96 @@ public class TestScript : MonoBehaviour
         Debug.Log($"[Override] forceCycle preserved with global off: {forceCyclePreserved}");
         Debug.Log($"[Override] autoHolder shared ref preserved with global off: {autoSharedPreserved}");
         Debug.Log($"[Override] plain value still loads inline: {loadedPlain?.value}, next: {loadedPlain?.next?.value}");
+    }
+
+    private static void RunEntryLifecycleScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Off;
+        settings.fileName = "persistkit-lifecycle.json";
+
+        PersistKit.Core.PersistKit.Reset();
+
+        PersistKit.Core.PersistKit.Save("transient", new PlainNode { value = 1 });
+        Debug.Log($"[Lifecycle] transient after save: {PersistKit.Core.PersistKit.GetEntryState("transient")}");
+        PersistKit.Core.PersistKit.Delete("transient");
+        Debug.Log($"[Lifecycle] transient after delete-before-commit: {PersistKit.Core.PersistKit.GetEntryState("transient")}");
+        PersistKit.Core.PersistKit.SaveAll();
+        Debug.Log($"[Lifecycle] transient exists after commit: {PersistKit.Core.PersistKit.Exists("transient")}");
+
+        PersistKit.Core.PersistKit.Save("restorable", new PlainNode { value = 10 });
+        PersistKit.Core.PersistKit.SaveAll();
+        Debug.Log($"[Lifecycle] restorable persisted: {PersistKit.Core.PersistKit.GetEntryState("restorable")}");
+
+        PersistKit.Core.PersistKit.Delete("restorable");
+        Debug.Log($"[Lifecycle] restorable pending delete: {PersistKit.Core.PersistKit.GetEntryState("restorable")}");
+        PersistKit.Core.PersistKit.SaveAll();
+        Debug.Log($"[Lifecycle] restorable deleted: {PersistKit.Core.PersistKit.GetEntryState("restorable")}");
+
+        PersistKit.Core.PersistKit.Save("restorable", new PlainNode { value = 20 });
+        Debug.Log($"[Lifecycle] restorable pending restore: {PersistKit.Core.PersistKit.GetEntryState("restorable")}");
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var restored = PersistKit.Core.PersistKit.Load<PlainNode>("restorable");
+        Debug.Log($"[Lifecycle] restorable after restore: state={PersistKit.Core.PersistKit.GetEntryState("restorable")}, value={restored?.value}");
+    }
+
+    private static void RunCompactScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Off;
+        settings.fileName = "persistkit-compact.json";
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("keep", new PlainNode { value = 1 });
+        PersistKit.Core.PersistKit.Save("remove", new PlainNode { value = 2 });
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Delete("remove");
+        PersistKit.Core.PersistKit.SaveAll();
+
+        Debug.Log($"[Compact] before compact state(remove)={PersistKit.Core.PersistKit.GetEntryState("remove")}, keys={string.Join(", ", PersistKit.Core.PersistKit.GetKeys())}");
+
+        var removedCount = PersistKit.Core.PersistKit.Compact();
+        PersistKit.Core.PersistKit.Reset(true);
+
+        Debug.Log($"[Compact] removed entries: {removedCount}");
+        Debug.Log($"[Compact] after compact state(remove)={PersistKit.Core.PersistKit.GetEntryState("remove")}, exists(remove)={PersistKit.Core.PersistKit.Exists("remove")}");
+        Debug.Log($"[Compact] final keys={string.Join(", ", PersistKit.Core.PersistKit.GetKeys())}, keep={PersistKit.Core.PersistKit.Load<PlainNode>("keep")?.value}");
+    }
+
+    private static async Task RunAsyncSaveScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Auto;
+        settings.fileName = "persistkit-async.json";
+
+        var shared = new Node { value = 900 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("asyncHolder", holder);
+        await PersistKit.Core.PersistKit.SaveAllAsync();
+
+        PersistKit.Core.PersistKit.Reset();
+        await PersistKit.Core.PersistKit.InitializeAsync();
+        var loaded = await PersistKit.Core.PersistKit.LoadAsync<GraphHolder>("asyncHolder");
+        var tryLoaded = await PersistKit.Core.PersistKit.TryLoadAsync<GraphHolder>("asyncHolder");
+        Debug.Log($"[Async] save/load success: {ReferenceEquals(loaded.left, loaded.right)}, tryLoad success: {tryLoaded.success}");
+
+        PersistKit.Core.PersistKit.Delete("asyncHolder");
+        await PersistKit.Core.PersistKit.SaveAllAsync();
+        var removedCount = await PersistKit.Core.PersistKit.CompactAsync();
+
+        PersistKit.Core.PersistKit.Reset();
+        await PersistKit.Core.PersistKit.InitializeAsync();
+        var missing = await PersistKit.Core.PersistKit.TryLoadAsync<GraphHolder>("asyncHolder");
+        Debug.Log($"[Async] compact removed: {removedCount}, exists after compact: {PersistKit.Core.PersistKit.Exists("asyncHolder")}, tryLoad after compact: {missing.success}");
     }
 }
 
