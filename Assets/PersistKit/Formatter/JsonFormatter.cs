@@ -1,4 +1,6 @@
-﻿using Newtonsoft.Json;
+using System;
+using System.Text;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using PersistKit.Core;
 
@@ -6,15 +8,17 @@ namespace PersistKit.Formatter
 {
     public class JsonFormatter : IFormatter
     {
-        public string Serialize(IDataNode node)
+        public byte[] Serialize(IDataNode node, Encoding encoding)
         {
             var jToken = ToJson(node);
-            return jToken.ToString(Formatting.Indented);
+            var text = jToken.ToString(Formatting.Indented);
+            return (encoding ?? Encoding.UTF8).GetBytes(text);
         }
 
-        public IDataNode Deserialize(string data)
+        public IDataNode Deserialize(byte[] data, Encoding encoding)
         {
-            var token = JToken.Parse(data);
+            var text = (encoding ?? Encoding.UTF8).GetString(data ?? Array.Empty<byte>());
+            var token = JToken.Parse(text);
             return FromJson(token);
         }
 
@@ -25,35 +29,34 @@ namespace PersistKit.Formatter
 
             switch (node)
             {
-                case ValueNode v:
-                    return v.Value == null 
-                        ? JValue.CreateNull() 
-                        : new JValue(v.Value);
+                case ValueNode valueNode:
+                    return valueNode.Value == null ? JValue.CreateNull() : new JValue(valueNode.Value);
 
-                case RefNode r:
+                case RefNode refNode:
                     return new JObject
                     {
-                        ["$ref"] = r.Id
+                        ["$ref"] = refNode.Id
                     };
 
-                case ObjectNode o:
-                    var obj = new JObject();
-                    foreach (var kv in o.Fields)
+                case ObjectNode objectNode:
+                    var objectValue = new JObject();
+                    foreach (var pair in objectNode.Fields)
                     {
-                        obj[kv.Key] = ToJson(kv.Value);
+                        objectValue[pair.Key] = ToJson(pair.Value);
                     }
-                    return obj;
+                    return objectValue;
 
-                case ArrayNode a:
-                    var arr = new JArray();
-                    foreach (var item in a.Items)
+                case ArrayNode arrayNode:
+                    var arrayValue = new JArray();
+                    foreach (var item in arrayNode.Items)
                     {
-                        arr.Add(ToJson(item));
+                        arrayValue.Add(ToJson(item));
                     }
-                    return arr;
+                    return arrayValue;
+
+                default:
+                    return JValue.CreateNull();
             }
-            
-            return JValue.CreateNull();
         }
 
         private IDataNode FromJson(JToken token)
@@ -61,43 +64,33 @@ namespace PersistKit.Formatter
             if (token.Type == JTokenType.Null)
                 return new ValueNode(null);
 
-            // Value
             if (token is JValue value)
                 return new ValueNode(value.Value);
 
-            // Array
             if (token.Type == JTokenType.Array)
             {
-                var arr = new ArrayNode();
-
+                var arrayNode = new ArrayNode();
                 foreach (var item in (JArray)token)
-                    arr.Items.Add(FromJson(item));
+                {
+                    arrayNode.Items.Add(FromJson(item));
+                }
 
-                return arr;
+                return arrayNode;
             }
 
-            // Object（重点）
             if (token.Type == JTokenType.Object)
             {
-                var jobj = (JObject)token;
-
-                // 优先识别 $ref
-                if (jobj.TryGetValue("$ref", out var refToken))
-                {
+                var jsonObject = (JObject)token;
+                if (jsonObject.TryGetValue("$ref", out var refToken))
                     return new RefNode(refToken.ToString());
-                }
 
-                // 未来可以扩展：
-                // if (jobj.TryGetValue("$id", out ...))
-
-                var obj = new ObjectNode();
-
-                foreach (var p in jobj)
+                var objectNode = new ObjectNode();
+                foreach (var property in jsonObject)
                 {
-                    obj.Fields[p.Key] = FromJson(p.Value);
+                    objectNode.Fields[property.Key] = FromJson(property.Value);
                 }
 
-                return obj;
+                return objectNode;
             }
 
             return new ValueNode(null);

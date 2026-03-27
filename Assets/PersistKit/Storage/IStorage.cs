@@ -3,6 +3,10 @@ using System.Threading.Tasks;
 
 namespace PersistKit.Storage
 {
+    /// <summary>
+    /// Raw byte persistence abstraction used beneath formatters and document management.
+    /// A storage backend only needs to store and retrieve byte blobs by path/key.
+    /// </summary>
     public interface IStorage
     {
         void Write(string path, byte[] data);

@@ -14,12 +14,18 @@ public class TestScript : MonoBehaviour
         RunPerEntryOverrideScenario();
         RunEntryLifecycleScenario();
         RunCompactScenario();
+        RunMemoryStorageScenario();
+        RunXmlFormatterScenario();
+        RunBinaryFormatterScenario();
+        RunPlayerPrefsStorageScenario();
         await RunAsyncSaveScenario();
     }
 
     private static void RunOffModeScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Off;
         settings.fileName = "persistkit-off.json";
 
@@ -56,6 +62,8 @@ public class TestScript : MonoBehaviour
     private static void RunForceModeScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Force;
         settings.fileName = "persistkit-force.json";
 
@@ -83,6 +91,8 @@ public class TestScript : MonoBehaviour
     private static void RunAutoModeScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Auto;
         settings.fileName = "persistkit-auto.json";
 
@@ -121,6 +131,8 @@ public class TestScript : MonoBehaviour
     private static void RunPerEntryOverrideScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Off;
         settings.fileName = "persistkit-override.json";
 
@@ -169,6 +181,8 @@ public class TestScript : MonoBehaviour
     private static void RunEntryLifecycleScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Off;
         settings.fileName = "persistkit-lifecycle.json";
 
@@ -202,6 +216,8 @@ public class TestScript : MonoBehaviour
     private static void RunCompactScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Off;
         settings.fileName = "persistkit-compact.json";
 
@@ -223,9 +239,115 @@ public class TestScript : MonoBehaviour
         Debug.Log($"[Compact] final keys={string.Join(", ", PersistKit.Core.PersistKit.GetKeys())}, keep={PersistKit.Core.PersistKit.Load<PlainNode>("keep")?.value}");
     }
 
+    private static void RunMemoryStorageScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.Memory;
+        settings.serializeType = SerializeType.Json;
+        settings.referenceMode = ReferenceMode.Auto;
+        settings.fileName = "persistkit-memory";
+
+        var shared = new Node { value = 777 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("memoryHolder", holder);
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var loaded = PersistKit.Core.PersistKit.Load<GraphHolder>("memoryHolder");
+        Debug.Log($"[MemoryStorage] load success: {ReferenceEquals(loaded.left, loaded.right)}, value={loaded.left?.value}");
+
+        settings.saveLocation = SaveLocation.File;
+    }
+
+    private static void RunPlayerPrefsStorageScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.PlayerPrefs;
+        settings.serializeType = SerializeType.Json;
+        settings.referenceMode = ReferenceMode.Auto;
+        settings.fileName = "persistkit-playerprefs";
+
+        var shared = new Node { value = 888 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("prefsHolder", holder);
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var loaded = PersistKit.Core.PersistKit.Load<GraphHolder>("prefsHolder");
+        Debug.Log($"[PlayerPrefsStorage] load success: {ReferenceEquals(loaded.left, loaded.right)}, value={loaded.left?.value}");
+
+        settings.saveLocation = SaveLocation.File;
+    }
+
+    private static void RunXmlFormatterScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Xml;
+        settings.referenceMode = ReferenceMode.Auto;
+        settings.fileName = "persistkit-xml.xml";
+
+        var shared = new Node { value = 999 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("xmlHolder", holder);
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var loaded = PersistKit.Core.PersistKit.Load<GraphHolder>("xmlHolder");
+        Debug.Log($"[XmlFormatter] load success: {ReferenceEquals(loaded.left, loaded.right)}, value={loaded.left?.value}");
+
+        settings.serializeType = SerializeType.Json;
+    }
+
+    private static void RunBinaryFormatterScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Binary;
+        settings.referenceMode = ReferenceMode.Auto;
+        settings.fileName = "persistkit-binary.bin";
+
+        var shared = new Node { value = 1001 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("binaryHolder", holder);
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var loaded = PersistKit.Core.PersistKit.Load<GraphHolder>("binaryHolder");
+        Debug.Log($"[BinaryFormatter] load success: {ReferenceEquals(loaded.left, loaded.right)}, value={loaded.left?.value}");
+
+        settings.serializeType = SerializeType.Json;
+    }
+
     private static async Task RunAsyncSaveScenario()
     {
         var settings = PersistKitSettingsRuntime.Settings;
+        settings.saveLocation = SaveLocation.File;
+        settings.serializeType = SerializeType.Json;
         settings.referenceMode = ReferenceMode.Auto;
         settings.fileName = "persistkit-async.json";
 

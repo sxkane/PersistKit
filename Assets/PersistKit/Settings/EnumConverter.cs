@@ -1,15 +1,14 @@
-﻿using System;
+using System;
 using System.Text;
-using Newtonsoft.Json.Serialization;
-using PersistKit.Formatter;
-using PersistKit.ReferenceStrategy;
-using PersistKit.Serialization;
 using PersistKit.Settings.Options;
-using PersistKit.Storage;
 using UnityEngine;
 
 namespace PersistKit.Settings
 {
+    /// <summary>
+    /// Translates persisted/editor-friendly enum values into runtime implementations or platform values.
+    /// Provider creation is delegated to PersistKitProviderRegistry so this class stays as a thin adapter.
+    /// </summary>
     public static class EnumConverter
     {
         public static Encoding GetEncoding(EncodingType encodingType)
@@ -20,14 +19,13 @@ namespace PersistKit.Settings
                 EncodingType.ASCII => Encoding.ASCII,
                 _ => throw new ArgumentOutOfRangeException(nameof(encodingType), encodingType, null)
             };
-
         }
 
         public static string GetPath(SavePath savePath, string customPath = "")
         {
             if (savePath == SavePath.CustomPath && string.IsNullOrEmpty(customPath))
                 Debug.LogError("customPath cannot be null or empty");
-            
+
             return savePath switch
             {
                 SavePath.PersistentDataPath => Application.persistentDataPath,
@@ -37,57 +35,27 @@ namespace PersistKit.Settings
             };
         }
 
-        public static IStorage GetStorage(SaveLocation saveLocation)
+        public static PersistKit.Storage.IStorage GetStorage(SaveLocation saveLocation)
         {
-            return saveLocation switch
-            {
-                SaveLocation.File => new FileStorage(),
-                SaveLocation.PlayerPrefs => throw new NoneWrittenException(),
-                SaveLocation.Memory => throw new NoneWrittenException(),
-                SaveLocation.Resources => throw new NoneWrittenException(),
-                _ => throw new ArgumentOutOfRangeException(nameof(saveLocation), saveLocation, null)
-            };
+            return PersistKitProviderRegistry.CreateStorage(saveLocation);
         }
 
-        public static IFormatter GetFormatter(SerializeType serializeType)
+        public static PersistKit.Formatter.IFormatter GetFormatter(SerializeType serializeType)
         {
-            return serializeType switch
-            {
-                SerializeType.Json => new JsonFormatter(),
-                SerializeType.Xml => throw new NoneWrittenException(),
-                SerializeType.Binary => throw new NoneWrittenException(),
-                _ => throw new ArgumentOutOfRangeException(nameof(serializeType), serializeType, null)
-            };
+            return PersistKitProviderRegistry.CreateFormatter(serializeType);
         }
 
-        public static IReferenceStrategy GetReferenceResolver(ReferenceMode referenceMode)
+        public static PersistKit.ReferenceStrategy.IReferenceStrategy GetReferenceResolver(ReferenceMode referenceMode)
         {
-            return referenceMode switch
-            {
-                ReferenceMode.Off => new OffReferenceStrategy(),
-                ReferenceMode.Auto => new AutoReferenceStrategy(),
-                ReferenceMode.Force => new ForceReferenceStrategy(),
-                _ => throw new ArgumentOutOfRangeException(nameof(referenceMode), referenceMode, null)
-            };
+            return PersistKitProviderRegistry.CreateReferenceStrategy(referenceMode);
         }
 
-        public static IReferenceStrategy GetReferenceResolver(string referenceMode)
+        public static PersistKit.ReferenceStrategy.IReferenceStrategy GetReferenceResolver(string referenceMode)
         {
             if (string.IsNullOrWhiteSpace(referenceMode))
-                return new OffReferenceStrategy();
+                return PersistKitProviderRegistry.CreateReferenceStrategy(ReferenceMode.Off);
 
-            return referenceMode.ToLowerInvariant() switch
-            {
-                "off" => new OffReferenceStrategy(),
-                "auto" => new AutoReferenceStrategy(),
-                "force" => new ForceReferenceStrategy(),
-                _ => throw new ArgumentOutOfRangeException(nameof(referenceMode), referenceMode, null)
-            };
+            return PersistKitProviderRegistry.CreateReferenceStrategy(referenceMode);
         }
     }
-}
-
-public class NoneWrittenException : Exception
-{
-    
 }

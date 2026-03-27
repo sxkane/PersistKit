@@ -13,8 +13,15 @@ using PersistKit.Storage;
 
 namespace PersistKit.Core
 {
+    /// <summary>
+    /// High-level facade for PersistKit's runtime document/session workflow.
+    /// It owns initialization, pending entry state, commit/compact operations and sync/async APIs.
+    /// </summary>
     public static class PersistKit
     {
+        /// <summary>
+        /// In-memory pending change for one key before SaveAll/SaveAllAsync commits it into SaveDocument.
+        /// </summary>
         private sealed class PendingValue
         {
             public object Value;
@@ -58,9 +65,7 @@ namespace PersistKit.Core
             if (_storage.Exists(_path))
             {
                 var bytes = _storage.Read(_path);
-                var json = _encoding.GetString(bytes);
-
-                Data = (ObjectNode)_formatter.Deserialize(json);
+                Data = (ObjectNode)_formatter.Deserialize(bytes, _encoding);
                 _document = SaveDocumentMapper.FromNode(Data, GetReferenceModeString());
             }
             else
@@ -97,9 +102,7 @@ namespace PersistKit.Core
                 if (await _storage.ExistsAsync(_path, cancellationToken))
                 {
                     var bytes = await _storage.ReadAsync(_path, cancellationToken);
-                    var json = _encoding.GetString(bytes);
-
-                    Data = (ObjectNode)_formatter.Deserialize(json);
+                    Data = (ObjectNode)_formatter.Deserialize(bytes, _encoding);
                     _document = SaveDocumentMapper.FromNode(Data, GetReferenceModeString());
                 }
                 else
@@ -464,6 +467,7 @@ namespace PersistKit.Core
 
         private static void ApplyPendingChanges()
         {
+            // Apply deletes first so a later pending save for the same key becomes the new authoritative entry state.
             foreach (var key in DeletedKeys)
             {
                 if (!TryGetEntry(key, out var entry))
@@ -480,6 +484,8 @@ namespace PersistKit.Core
                 };
             }
 
+            // Pending saves are materialized as full entries so the document stays entry-centric
+            // regardless of which formatter or storage backend is active underneath.
             foreach (var kv in SaveDict)
             {
                 var key = kv.Key;
@@ -594,9 +600,9 @@ namespace PersistKit.Core
 
         private static void PersistDocument()
         {
+            // SaveDocument is mapped back into the generic node tree so every formatter can share one serialization surface.
             var rootNode = SaveDocumentMapper.ToNode(_document);
-            var json = _formatter.Serialize(rootNode);
-            var bytes = _encoding.GetBytes(json);
+            var bytes = _formatter.Serialize(rootNode, _encoding);
 
             _storage.Write(_path, bytes);
             Data = rootNode;
@@ -605,8 +611,7 @@ namespace PersistKit.Core
         private static async Task PersistDocumentAsync(CancellationToken cancellationToken)
         {
             var rootNode = SaveDocumentMapper.ToNode(_document);
-            var json = _formatter.Serialize(rootNode);
-            var bytes = _encoding.GetBytes(json);
+            var bytes = _formatter.Serialize(rootNode, _encoding);
 
             await _storage.WriteAsync(_path, bytes, cancellationToken);
             Data = rootNode;
