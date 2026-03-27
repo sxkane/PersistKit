@@ -1,29 +1,36 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using PersistKit.Core;
+using PersistKit.ReferenceStrategy;
 
 namespace PersistKit.Serialization
 {
-    // 为了处理全局引用的问题，需要先全部注册，后填入数值
     public class SerializeContext
     {
-        public bool EnableRef { get; }
+        public IReferenceStrategy ReferenceStrategy { get; }
+
+        public bool EnableRef => ReferenceStrategy?.EnableReferenceTable ?? false;
+
         private readonly Dictionary<string, IDataNode> _idToNode = new();
-
-        private readonly Dictionary<object, string> _objToId = new();
+        private readonly Dictionary<object, string> _objToId = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, object> _idToObj = new();
-
         private readonly Queue<object> _pending = new();
-        private readonly HashSet<object> _enqueued = new();
-        
+        private readonly HashSet<object> _enqueued = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<object> _inlineStack = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<object> _autoTracked;
+
         private int _nextId = 1;
 
-        public SerializeContext(bool enableRef)
+        public SerializeContext(IReferenceStrategy referenceStrategy, object root = null)
         {
-            EnableRef = enableRef;
+            ReferenceStrategy = referenceStrategy ?? new OffReferenceStrategy();
+
+            if (ReferenceStrategy is AutoReferenceStrategy && root != null)
+                _autoTracked = ReferenceGraphAnalyzer.Analyze(root);
+            else
+                _autoTracked = new HashSet<object>(ReferenceEqualityComparer.Instance);
         }
-        
-        // Serialize 侧
+
         public string AddObject(object obj)
         {
             if (obj == null)
@@ -36,21 +43,17 @@ namespace PersistKit.Serialization
 
             _objToId[obj] = id;
             _idToObj[id] = obj;
-            
-            if (EnableRef)
-            {
-                // 防止重复 enqueue
-                if (_enqueued.Add(obj))
-                {
-                    _pending.Enqueue(obj);
-                }
-            }
+
+            if (EnableRef && ReferenceStrategy.ShouldTrack(obj, this) && _enqueued.Add(obj))
+                _pending.Enqueue(obj);
 
             return id;
         }
 
         public bool TryGetId(object obj, out string id)
-            => _objToId.TryGetValue(obj, out id);
+        {
+            return _objToId.TryGetValue(obj, out id);
+        }
 
         public bool HasPending => _pending.Count > 0;
 
@@ -61,8 +64,33 @@ namespace PersistKit.Serialization
 
             return _pending.Dequeue();
         }
-        
-        // Deserialize 侧
+
+        public bool EnterInline(object obj)
+        {
+            if (obj == null)
+                return true;
+
+            return _inlineStack.Add(obj);
+        }
+
+        public void ExitInline(object obj)
+        {
+            if (obj == null)
+                return;
+
+            _inlineStack.Remove(obj);
+        }
+
+        public bool IsInInlineStack(object obj)
+        {
+            return obj != null && _inlineStack.Contains(obj);
+        }
+
+        public bool ShouldAutoTrack(object obj)
+        {
+            return obj != null && _autoTracked.Contains(obj);
+        }
+
         public void RegisterNode(string id, IDataNode node)
         {
             _idToNode[id] = node;
@@ -82,7 +110,9 @@ namespace PersistKit.Serialization
         }
 
         public bool TryGetObject(string id, out object obj)
-            => _idToObj.TryGetValue(id, out obj);
+        {
+            return _idToObj.TryGetValue(id, out obj);
+        }
 
         public object GetOrCreate(string id, Func<object> factory)
         {
@@ -96,11 +126,9 @@ namespace PersistKit.Serialization
 
             return obj;
         }
-        
-        // Type 判断
+
         public static bool IsReferenceType(Type type)
         {
-            // string 特判：当作值类型
             return !type.IsValueType && type != typeof(string);
         }
     }

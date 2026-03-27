@@ -1,65 +1,173 @@
 using System;
-using System.Collections.Generic;
+using PersistKit.Settings;
+using PersistKit.Settings.Options;
 using UnityEngine;
 
 public class TestScript : MonoBehaviour
 {
     public void Start()
     {
+        RunOffModeScenario();
+        RunForceModeScenario();
+        RunAutoModeScenario();
+        RunPerEntryOverrideScenario();
+    }
+
+    private static void RunOffModeScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Off;
+        settings.fileName = "persistkit-off.json";
+
         PersistKit.Core.PersistKit.Reset();
-
-        int glf = 1;
-        string wt = "wt";
-
-        var node1 = new Node();
-        var node2 = new Node();
-        node1.next = node2;
-        node2.next = node1;
-
-        PersistKit.Core.PersistKit.Save("node", node1);
-        PersistKit.Core.PersistKit.Save("glf", glf);
-        PersistKit.Core.PersistKit.Save("wt", wt);
-
-        var list = new List<Node> { node1, node2 };
-        var dict = new Dictionary<Node, Node>
+        PersistKit.Core.PersistKit.Save("simple", new PlainNode
         {
-            { node1, node2 }
+            value = 7,
+            next = new PlainNode { value = 8 }
+        });
+        PersistKit.Core.PersistKit.SaveAll();
+
+        var loaded = PersistKit.Core.PersistKit.Load<PlainNode>("simple");
+        Debug.Log($"[Off] load simple: {loaded?.value}, next: {loaded?.next?.value}");
+
+        var cycleA = new Node { value = 1 };
+        var cycleB = new Node { value = 2 };
+        cycleA.next = cycleB;
+        cycleB.next = cycleA;
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("cycle", cycleA);
+
+        try
+        {
+            PersistKit.Core.PersistKit.SaveAll();
+            Debug.LogError("[Off] expected cycle exception, but save succeeded.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Debug.Log($"[Off] cycle correctly rejected: {ex.Message}");
+        }
+    }
+
+    private static void RunForceModeScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Force;
+        settings.fileName = "persistkit-force.json";
+
+        var shared = new Node { value = 100 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
         };
 
-        PersistKit.Core.PersistKit.Save("dict", dict);
-        PersistKit.Core.PersistKit.Save("list", list);
+        shared.next = holder.left;
 
-        Debug.Log($"Exists(glf) before save: {PersistKit.Core.PersistKit.Exists("glf")}");
-        Debug.Log($"Keys before save: {string.Join(", ", PersistKit.Core.PersistKit.GetKeys())}");
-
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("holder", holder);
         PersistKit.Core.PersistKit.SaveAll();
 
-        var copyGlf = PersistKit.Core.PersistKit.Load<int>("glf");
-        var copyWt = PersistKit.Core.PersistKit.Load<string>("wt");
-        var copyNode = PersistKit.Core.PersistKit.Load<Node>("node");
-        var copyDict = PersistKit.Core.PersistKit.Load<Dictionary<Node, Node>>("dict");
-        var copyList = PersistKit.Core.PersistKit.Load<List<Node>>("list");
+        PersistKit.Core.PersistKit.Reset(true);
+        var loaded = PersistKit.Core.PersistKit.Load<GraphHolder>("holder");
+        var sameRef = ReferenceEquals(loaded.left, loaded.right);
+        var cyclePreserved = ReferenceEquals(loaded.left, loaded.left.next);
 
-        var foundNode = PersistKit.Core.PersistKit.TryLoad("node", out Node tryNode);
-        var foundMissing = PersistKit.Core.PersistKit.TryLoad("missing", out int missingValue);
-
-        Debug.Log($"Load glf: {copyGlf}");
-        Debug.Log($"Load wt: {copyWt}");
-        Debug.Log($"TryLoad node success: {foundNode}, next exists: {tryNode?.next != null}");
-        Debug.Log($"TryLoad missing success: {foundMissing}, value: {missingValue}");
-        Debug.Log($"Loaded dict count: {copyDict?.Count ?? 0}, list count: {copyList?.Count ?? 0}, node value: {copyNode?.value ?? -1}");
-
-        var deleted = PersistKit.Core.PersistKit.Delete("wt");
-        Debug.Log($"Delete wt result: {deleted}");
-        Debug.Log($"Exists(wt) after delete before save: {PersistKit.Core.PersistKit.Exists("wt")}");
-        Debug.Log($"Keys after delete before save: {string.Join(", ", PersistKit.Core.PersistKit.GetKeys())}");
-
-        PersistKit.Core.PersistKit.SaveAll();
-
-        var wtAfterDelete = PersistKit.Core.PersistKit.Load("wt", "deleted");
-        Debug.Log($"Load wt after delete: {wtAfterDelete}");
-        Debug.Log($"Final keys: {string.Join(", ", PersistKit.Core.PersistKit.GetKeys())}");
+        Debug.Log($"[Force] shared reference preserved: {sameRef}, self cycle preserved: {cyclePreserved}");
     }
+
+    private static void RunAutoModeScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Auto;
+        settings.fileName = "persistkit-auto.json";
+
+        var shared = new Node { value = 200 };
+        var holder = new GraphHolder
+        {
+            left = shared,
+            right = shared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("holder", holder);
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var loaded = PersistKit.Core.PersistKit.Load<GraphHolder>("holder");
+        var sameRef = ReferenceEquals(loaded.left, loaded.right);
+
+        Debug.Log($"[Auto] shared reference preserved: {sameRef}");
+
+        var cycleA = new Node { value = 11 };
+        var cycleB = new Node { value = 12 };
+        cycleA.next = cycleB;
+        cycleB.next = cycleA;
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("cycle", cycleA);
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+        var loadedCycle = PersistKit.Core.PersistKit.Load<Node>("cycle");
+        var cyclePreserved = ReferenceEquals(loadedCycle.next.next, loadedCycle);
+        Debug.Log($"[Auto] cycle preserved: {cyclePreserved}");
+    }
+
+    private static void RunPerEntryOverrideScenario()
+    {
+        var settings = PersistKitSettingsRuntime.Settings;
+        settings.referenceMode = ReferenceMode.Off;
+        settings.fileName = "persistkit-override.json";
+
+        var forcedA = new Node { value = 301 };
+        var forcedB = new Node { value = 302 };
+        forcedA.next = forcedB;
+        forcedB.next = forcedA;
+
+        var autoShared = new Node { value = 401 };
+        var autoHolder = new GraphHolder
+        {
+            left = autoShared,
+            right = autoShared
+        };
+
+        PersistKit.Core.PersistKit.Reset();
+        PersistKit.Core.PersistKit.Save("forceCycle", forcedA, new PersistKit.Core.SaveOptions
+        {
+            ReferenceModeOverride = ReferenceMode.Force
+        });
+        PersistKit.Core.PersistKit.Save("autoHolder", autoHolder, new PersistKit.Core.SaveOptions
+        {
+            ReferenceModeOverride = ReferenceMode.Auto
+        });
+        PersistKit.Core.PersistKit.Save("plain", new PlainNode
+        {
+            value = 500,
+            next = new PlainNode { value = 501 }
+        });
+        PersistKit.Core.PersistKit.SaveAll();
+
+        PersistKit.Core.PersistKit.Reset(true);
+
+        var loadedForce = PersistKit.Core.PersistKit.Load<Node>("forceCycle");
+        var loadedAuto = PersistKit.Core.PersistKit.Load<GraphHolder>("autoHolder");
+        var loadedPlain = PersistKit.Core.PersistKit.Load<PlainNode>("plain");
+
+        var forceCyclePreserved = ReferenceEquals(loadedForce.next.next, loadedForce);
+        var autoSharedPreserved = ReferenceEquals(loadedAuto.left, loadedAuto.right);
+
+        Debug.Log($"[Override] forceCycle preserved with global off: {forceCyclePreserved}");
+        Debug.Log($"[Override] autoHolder shared ref preserved with global off: {autoSharedPreserved}");
+        Debug.Log($"[Override] plain value still loads inline: {loadedPlain?.value}, next: {loadedPlain?.next?.value}");
+    }
+}
+
+[Serializable]
+public class PlainNode
+{
+    public int value;
+    public PlainNode next;
 }
 
 [Serializable]
@@ -67,4 +175,11 @@ public class Node
 {
     public int value = 10;
     public Node next;
+}
+
+[Serializable]
+public class GraphHolder
+{
+    public Node left;
+    public Node right;
 }

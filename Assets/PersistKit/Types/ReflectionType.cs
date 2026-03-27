@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using PersistKit.Core;
 using PersistKit.Serialization;
@@ -19,37 +19,44 @@ namespace PersistKit.Types
             if (value == null)
                 return new ValueNode(null);
 
-            if (ctx.EnableRef)
-            {
-                if (ctx.TryGetId(value, out var existing))
-                    return new RefNode(existing);
-
-                var id = ctx.AddObject(value);
-                return new RefNode(id);
-            }
+            if (ctx.ReferenceStrategy.TryGetReference(value, ctx, out var referenceNode))
+                return referenceNode;
 
             return WriteInline(value, ctx);
         }
 
         public IDataNode WriteInline(object value, SerializeContext ctx)
         {
-            var objNode = new ObjectNode();
-
-            var type = value.GetType();
-            objNode.Fields["$type"] = new ValueNode(type.AssemblyQualifiedName);
-
-            var fields = type.GetFields(
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-
-            foreach (var f in fields)
+            if (!ctx.EnterInline(value))
             {
-                var fieldValue = f.GetValue(value);
-                var handler = TypeRegistry.Get(f.FieldType);
-
-                objNode.Fields[f.Name] = handler.Write(fieldValue, ctx);
+                throw new InvalidOperationException(
+                    $"Cycle detected while serializing type '{value.GetType().FullName}' in reference mode '{ctx.ReferenceStrategy.ModeName}'.");
             }
 
-            return objNode;
+            try
+            {
+                var objNode = new ObjectNode();
+
+                var type = value.GetType();
+                objNode.Fields["$type"] = new ValueNode(type.AssemblyQualifiedName);
+
+                var fields = type.GetFields(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+                foreach (var f in fields)
+                {
+                    var fieldValue = f.GetValue(value);
+                    var handler = TypeRegistry.Get(f.FieldType);
+
+                    objNode.Fields[f.Name] = handler.Write(fieldValue, ctx);
+                }
+
+                return objNode;
+            }
+            finally
+            {
+                ctx.ExitInline(value);
+            }
         }
 
         public override object Read(IDataNode node, SerializeContext ctx)
@@ -64,7 +71,6 @@ namespace PersistKit.Types
 
                 if (ctx.TryGetNode(r.Id, out var targetNode))
                 {
-                    // 懒加载
                     var objectTypeName = ((ValueNode)((ObjectNode)targetNode).Fields["$type"]).Value.ToString();
                     var type = Type.GetType(objectTypeName);
 
@@ -101,7 +107,7 @@ namespace PersistKit.Types
 
             return instance;
         }
-        
+
         public void ReadInto(IDataNode node, object instance, SerializeContext ctx)
         {
             var objNode = (ObjectNode)node;

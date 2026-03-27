@@ -64,9 +64,23 @@ namespace PersistKit.Settings
         {
             return referenceMode switch
             {
-                ReferenceMode.Off => throw new NoneWrittenException(),
-                ReferenceMode.Auto => throw new NoneWrittenException(),
-                ReferenceMode.Force => throw new NoneWrittenException(),
+                ReferenceMode.Off => new OffReferenceStrategy(),
+                ReferenceMode.Auto => new AutoReferenceStrategy(),
+                ReferenceMode.Force => new ForceReferenceStrategy(),
+                _ => throw new ArgumentOutOfRangeException(nameof(referenceMode), referenceMode, null)
+            };
+        }
+
+        public static IReferenceStrategy GetReferenceResolver(string referenceMode)
+        {
+            if (string.IsNullOrWhiteSpace(referenceMode))
+                return new OffReferenceStrategy();
+
+            return referenceMode.ToLowerInvariant() switch
+            {
+                "off" => new OffReferenceStrategy(),
+                "auto" => new AutoReferenceStrategy(),
+                "force" => new ForceReferenceStrategy(),
                 _ => throw new ArgumentOutOfRangeException(nameof(referenceMode), referenceMode, null)
             };
         }

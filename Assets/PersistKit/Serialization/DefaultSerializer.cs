@@ -1,15 +1,16 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using PersistKit.Core;
+using PersistKit.ReferenceStrategy;
 using PersistKit.Types;
 
 namespace PersistKit.Serialization
 {
     public class DefaultSerializer
     {
-        public SavePayload SerializeEntry(object value, Type declaredType, bool enableReference = false)
+        public SavePayload SerializeEntry(object value, Type declaredType, IReferenceStrategy referenceStrategy)
         {
-            var ctx = new SerializeContext(enableReference);
+            var ctx = new SerializeContext(referenceStrategy, value);
             var objectNode = new ObjectNode();
             IDataNode dataNode;
 
@@ -22,17 +23,12 @@ namespace PersistKit.Serialization
                 var runtimeType = value.GetType();
                 var handler = TypeRegistry.Get(runtimeType);
 
-                if (enableReference && handler is ReflectionHandler)
-                {
-                    var id = ctx.AddObject(value);
-                    dataNode = new RefNode(id);
-                }
+                if (handler is ReflectionHandler && ctx.ReferenceStrategy.TryGetReference(value, ctx, out var referenceNode))
+                    dataNode = referenceNode;
                 else
-                {
                     dataNode = handler.Write(value, ctx);
-                }
 
-                if (enableReference)
+                if (ctx.EnableRef)
                     BuildObjectTable(ctx, objectNode);
             }
 
@@ -52,12 +48,37 @@ namespace PersistKit.Serialization
             return value == null ? default : (T)value;
         }
 
+        public T DeserializeEntry<T>(SaveEntry entry, IReferenceStrategy referenceStrategy)
+        {
+            if (entry == null || entry.Payload == null)
+                return default;
+
+            var value = DeserializeEntry(entry.Payload, typeof(T), referenceStrategy);
+            return value == null ? default : (T)value;
+        }
+
         public object DeserializeEntry(SavePayload payload, Type targetType, bool enableReference = false)
         {
             if (payload == null)
                 return null;
 
-            var ctx = new SerializeContext(enableReference);
+            IReferenceStrategy referenceStrategy = enableReference
+                ? new ForceReferenceStrategy()
+                : new OffReferenceStrategy();
+            var ctx = new SerializeContext(referenceStrategy);
+
+            InitializeReference(payload.ObjectTable, ctx);
+
+            var handler = TypeRegistry.Get(targetType);
+            return handler.Read(payload.Data, ctx);
+        }
+
+        public object DeserializeEntry(SavePayload payload, Type targetType, IReferenceStrategy referenceStrategy)
+        {
+            if (payload == null)
+                return null;
+
+            var ctx = new SerializeContext(referenceStrategy);
 
             InitializeReference(payload.ObjectTable, ctx);
 
@@ -69,9 +90,9 @@ namespace PersistKit.Serialization
         {
             if (root is not Dictionary<string, object> dict)
                 return new ObjectNode();
-            
-            var ctx = new SerializeContext(enableReference);
-            
+
+            var ctx = new SerializeContext(enableReference ? new ForceReferenceStrategy() : new OffReferenceStrategy(), root);
+
             var rootData = new ObjectNode();
             var objectNode = new ObjectNode();
 
@@ -81,7 +102,7 @@ namespace PersistKit.Serialization
                 {
                     var value = kv.Value;
                     var handler = TypeRegistry.Get(value.GetType());
-                    
+
                     if (handler is not ReflectionHandler)
                     {
                         rootData.Fields[kv.Key] = handler.Write(kv.Value, ctx);
@@ -107,26 +128,29 @@ namespace PersistKit.Serialization
 
             var dataNode = new ObjectNode();
             dataNode.Fields["root"] = rootData;
-            
-            if (enableReference && objectNode.Fields.Count > 0) 
+
+            if (enableReference && objectNode.Fields.Count > 0)
                 dataNode.Fields["object"] = objectNode;
-            
+
             return dataNode;
         }
-        
+
         public T Deserialize<T>(IDataNode node, string key, bool enableReference = false)
         {
             if (node is not ObjectNode data)
                 return default;
-            
-            var ctx = new SerializeContext(enableReference);
+
+            IReferenceStrategy referenceStrategy = enableReference
+                ? new ForceReferenceStrategy()
+                : new OffReferenceStrategy();
+            var ctx = new SerializeContext(referenceStrategy);
 
             var rootData = data.Fields["root"] as ObjectNode;
             if (rootData == null)
                 return default;
 
             InitializeReference(GetObjectTable(data), ctx);
-            
+
             if (!rootData.Fields.TryGetValue(key, out var rootNode))
                 return default;
 
@@ -140,8 +164,11 @@ namespace PersistKit.Serialization
         {
             if (node is not ObjectNode data)
                 return null;
-            
-            var ctx = new SerializeContext(enableReference);
+
+            IReferenceStrategy referenceStrategy = enableReference
+                ? new ForceReferenceStrategy()
+                : new OffReferenceStrategy();
+            var ctx = new SerializeContext(referenceStrategy);
 
             var rootData = data.Fields["root"] as ObjectNode;
             if (rootData == null)
@@ -154,7 +181,7 @@ namespace PersistKit.Serialization
             foreach (var kv in rootData.Fields)
             {
                 var nodeValue = kv.Value;
-                
+
                 var obj = DeserializeDynamic(nodeValue, ctx);
                 result[kv.Key] = obj;
             }
@@ -181,25 +208,22 @@ namespace PersistKit.Serialization
             if (objectData == null)
                 return;
 
-            // 注册所有 Node
             foreach (var kv in objectData.Fields)
             {
                 ctx.RegisterNode(kv.Key, kv.Value);
             }
 
-            // 创建空对象
             foreach (var kv in objectData.Fields)
             {
                 var objNode = kv.Value as ObjectNode;
                 var typeName = ((ValueNode)objNode!.Fields["$type"]).Value.ToString();
-                
+
                 var type = Type.GetType(typeName);
                 var instance = Activator.CreateInstance(type!, true);
 
                 ctx.RegisterObject(kv.Key, instance);
             }
 
-            // 填充字段
             foreach (var kv in objectData.Fields)
             {
                 if (!ctx.TryGetObject(kv.Key, out var instance))
@@ -209,7 +233,7 @@ namespace PersistKit.Serialization
                 handler?.ReadInto(kv.Value, instance, ctx);
             }
         }
-        
+
         private void BuildObjectTable(SerializeContext ctx, ObjectNode objectNode)
         {
             while (ctx.HasPending)
@@ -220,12 +244,10 @@ namespace PersistKit.Serialization
                     continue;
 
                 if (TypeRegistry.Get(obj.GetType()) is ReflectionHandler rh)
-                {
                     objectNode.Fields[id] = rh.WriteInline(obj, ctx);
-                }
             }
         }
-        
+
         private object DeserializeDynamic(IDataNode node, SerializeContext ctx)
         {
             switch (node)

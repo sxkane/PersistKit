@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using PersistKit.Formatter;
+using PersistKit.ReferenceStrategy;
 using PersistKit.Serialization;
 using PersistKit.Settings;
 using PersistKit.Settings.Options;
@@ -16,6 +17,7 @@ namespace PersistKit.Core
         {
             public object Value;
             public Type DeclaredType;
+            public string ReferenceMode;
         }
 
         private static readonly Dictionary<string, PendingValue> SaveDict = new();
@@ -30,6 +32,7 @@ namespace PersistKit.Core
         private static bool _dirty;
         private static SaveDocument _document;
         private static ReferenceMode _referenceMode;
+        private static IReferenceStrategy _referenceStrategy;
 
         public static ObjectNode Data;
 
@@ -44,6 +47,7 @@ namespace PersistKit.Core
             _storage = EnumConverter.GetStorage(settings.saveLocation);
             _formatter = EnumConverter.GetFormatter(settings.serializeType);
             _referenceMode = settings.referenceMode;
+            _referenceStrategy = EnumConverter.GetReferenceResolver(settings.referenceMode);
 
             var basePath = EnumConverter.GetPath(settings.savePath, settings.directory);
             _path = $"{basePath}/{settings.fileName}";
@@ -67,13 +71,19 @@ namespace PersistKit.Core
 
         public static void Save<T>(string key, T value)
         {
+            Save(key, value, null);
+        }
+
+        public static void Save<T>(string key, T value, SaveOptions options)
+        {
             EnsureInit();
 
             DeletedKeys.Remove(key);
             SaveDict[key] = new PendingValue
             {
                 Value = value,
-                DeclaredType = typeof(T)
+                DeclaredType = typeof(T),
+                ReferenceMode = ResolveReferenceMode(options)
             };
             _dirty = true;
         }
@@ -83,7 +93,7 @@ namespace PersistKit.Core
             EnsureInit();
 
             var existed = SaveDict.ContainsKey(key) ||
-                          (IsLiveEntry(key, out _));
+                          IsLiveEntry(key, out _);
 
             SaveDict.Remove(key);
             DeletedKeys.Add(key);
@@ -157,7 +167,8 @@ namespace PersistKit.Core
                 return false;
             }
 
-            value = _serializer.DeserializeEntry<T>(entry, IsReferenceEnabledForStageOne(entry.Meta.ReferenceMode));
+            var referenceStrategy = EnumConverter.GetReferenceResolver(entry.Meta.ReferenceMode);
+            value = _serializer.DeserializeEntry<T>(entry, referenceStrategy);
             return true;
         }
 
@@ -205,8 +216,8 @@ namespace PersistKit.Core
             {
                 var key = kv.Key;
                 var pending = kv.Value;
-                var mode = GetReferenceModeString();
-                var payload = _serializer.SerializeEntry(pending.Value, pending.DeclaredType, IsReferenceEnabledForStageOne(mode));
+                var referenceStrategy = EnumConverter.GetReferenceResolver(pending.ReferenceMode);
+                var payload = _serializer.SerializeEntry(pending.Value, pending.DeclaredType, referenceStrategy);
 
                 _document.Entries.TryGetValue(key, out var existingEntry);
 
@@ -218,7 +229,7 @@ namespace PersistKit.Core
                 entry.TypeName = ResolveTypeName(pending);
                 entry.Meta.Revision = (existingEntry?.Meta.Revision ?? 0) + 1;
                 entry.Meta.Deleted = false;
-                entry.Meta.ReferenceMode = mode;
+                entry.Meta.ReferenceMode = pending.ReferenceMode;
                 entry.Meta.UpdatedAtUtcTicks = DateTime.UtcNow.Ticks;
                 entry.Payload = payload;
 
@@ -256,6 +267,7 @@ namespace PersistKit.Core
             _initialized = false;
             _dirty = false;
             _document = null;
+            _referenceStrategy = null;
 
             Data = null;
             _path = null;
@@ -265,11 +277,6 @@ namespace PersistKit.Core
 
             if (reloadImmediately)
                 Initialize();
-        }
-
-        private static bool IsReferenceEnabledForStageOne(string mode)
-        {
-            return true;
         }
 
         private static string GetReferenceModeString()
@@ -283,6 +290,14 @@ namespace PersistKit.Core
                 return pending.Value.GetType().AssemblyQualifiedName;
 
             return pending.DeclaredType?.AssemblyQualifiedName;
+        }
+
+        private static string ResolveReferenceMode(SaveOptions options)
+        {
+            if (options?.ReferenceModeOverride is ReferenceMode referenceMode)
+                return referenceMode.ToString().ToLowerInvariant();
+
+            return GetReferenceModeString();
         }
 
         private static bool IsLiveEntry(string key, out SaveEntry entry)
